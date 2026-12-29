@@ -191,34 +191,78 @@ async function redraw() {
 
 // ---- Printing ----
 
-// Sends the label as small blocks and leaves out blank areas to save time.
+// The 420B keeps only the last 32 drawing commands of a label and drops the
+// earlier ones, so stay well below that.
+const MAX_BLOCKS = 12;
+const bytes = b => (b.x1 - b.x0) * (b.y1 - b.y0);
+const union = (a, b) => ({
+  x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0),
+  x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1),
+});
+
+// Finds a few rectangles (x in bytes, y in dots) that cover all the ink, with
+// as little blank space as possible.
+function findBlocks(l) {
+  const STRIP = 24;
+  let blocks = [];
+  for (let y0 = 0; y0 < l.h; y0 += STRIP) {
+    const y1 = Math.min(l.h, y0 + STRIP);
+    const inked = x => {
+      for (let y = y0; y < y1; y++) if (l.bits[y * l.stride + x] !== 255) return true;
+      return false;
+    };
+    let last;
+    for (let x = 0; x < l.stride; x++) {
+      if (!inked(x)) continue;
+      if (last && x - last.x1 <= 2) last.x1 = x + 1;
+      else blocks.push(last = { x0: x, x1: x + 1, y0, y1 });
+    }
+  }
+  // Join the pair that adds the least blank space until few enough remain.
+  const nearest = i => {
+    const best = { cost: Infinity };
+    blocks.forEach((b, j) => {
+      if (j === i || !b) return;
+      const cost = bytes(union(blocks[i], b)) - bytes(blocks[i]) - bytes(b);
+      if (cost < best.cost) { best.cost = cost; best.j = j; }
+    });
+    return best;
+  };
+  const best = blocks.map((_, i) => nearest(i));
+  for (let left = blocks.length; left > MAX_BLOCKS; left--) {
+    let i = -1;
+    blocks.forEach((b, k) => { if (b && (i < 0 || best[k].cost < best[i].cost)) i = k; });
+    const j = best[i].j;
+    blocks[i] = union(blocks[i], blocks[j]);
+    blocks[j] = null;
+    blocks.forEach((b, k) => { if (b && (k === i || best[k].j === i || best[k].j === j)) best[k] = nearest(k); });
+  }
+  blocks = blocks.filter(Boolean);
+  // Use spare blocks to split big ones, so Cancel does not wait long.
+  while (blocks.length && blocks.length < MAX_BLOCKS) {
+    const big = blocks.reduce((a, b) => bytes(b) > bytes(a) ? b : a);
+    if (bytes(big) < 8000) break;
+    const middle = (big.y0 + big.y1) >> 1;
+    blocks.push({ ...big, y0: middle });
+    big.y1 = middle;
+  }
+  return blocks;
+}
+
 function commands(l, copies) {
   const density = $('density').value;
   const parts = [encode(`\r\nSIZE ${l.inW},${l.inH}\r\nGAP 0.12,0\r\nDIRECTION 0\r\n${density && `DENSITY ${density}\r\n`}CLS\r\n`)];
-  const STRIP = 24;
-  for (let top = 0; top < l.h; top += STRIP) {
-    const bottom = Math.min(l.h, top + STRIP);
-    const inked = x => {
-      for (let y = top; y < bottom; y++) if (l.bits[y * l.stride + x] !== 255) return true;
-      return false;
-    };
-    for (let x = 0; x < l.stride; x++) {
-      if (!inked(x)) continue;
-      const x0 = x;
-      let x1 = x;
-      while (++x < l.stride && x - x1 <= 2) if (inked(x)) x1 = x;
-      x = x1;
-      const w = x1 - x0 + 1, h = bottom - top;
-      const head = encode(`BITMAP ${x0 * 8},${top},${w},${h},0,`);
-      const part = new Uint8Array(head.length + w * h + 2);
-      part.set(head);
-      for (let y = 0; y < h; y++) {
-        const from = (top + y) * l.stride + x0;
-        part.set(l.bits.subarray(from, from + w), head.length + y * w);
-      }
-      part.set([13, 10], part.length - 2);
-      parts.push(part);
+  for (const { x0, y0, x1, y1 } of findBlocks(l)) {
+    const w = x1 - x0, h = y1 - y0;
+    const head = encode(`BITMAP ${x0 * 8},${y0},${w},${h},0,`);
+    const part = new Uint8Array(head.length + w * h + 2);
+    part.set(head);
+    for (let y = 0; y < h; y++) {
+      const from = (y0 + y) * l.stride + x0;
+      part.set(l.bits.subarray(from, from + w), head.length + y * w);
     }
+    part.set([13, 10], part.length - 2);
+    parts.push(part);
   }
   parts.push(encode(`PRINT 1,${copies}\r\n`));
   return parts;
