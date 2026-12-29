@@ -9,7 +9,7 @@ const CHANNELS = [
   ['49535343-fe7d-4ae5-8fa9-9fafd205e455', '49535343-8841-43f4-a8d4-ecbe34729bb3'],
   ['000018f0-0000-1000-8000-00805f9b34fb', '00002af1-0000-1000-8000-00805f9b34fb'],
 ];
-const SAVED = { size: '4,6', style: 'sharp', speed: '100', density: '' };
+const SAVED = { size: '4,6', style: 'sharp', speed: '100', density: '', light: '1.5' };
 
 let device, channel, source, page = 1, turn = 0, label;
 let busy = false, cancelled = false, drawing = 0;
@@ -116,17 +116,33 @@ function toDots(canvas, shaded) {
   for (let i = 0; i < grey.length; i++) grey[i] = px[i * 4] * .299 + px[i * 4 + 1] * .587 + px[i * 4 + 2] * .114;
   const stride = Math.ceil(w / 8);
   const bits = new Uint8Array(stride * h).fill(255); // TSPL: 0 bit = black
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = y * w + x;
-    const black = grey[i] < (shaded ? 128 : 160);
-    if (black) bits[y * stride + (x >> 3)] &= ~(128 >> (x & 7));
-    if (shaded) { // Floyd-Steinberg
+  if (shaded) {
+    // Printed dots spread and darken the picture, so lighten it first.
+    const gamma = 1 / Number($('light').value);
+    for (let i = 0; i < grey.length; i++) grey[i] = 255 * (grey[i] / 255) ** gamma;
+  }
+  let seed = 1; // fixed, so the print always matches the preview
+  for (let y = 0; y < h; y++) {
+    // Photos: Floyd-Steinberg, alternating direction and with a slightly
+    // random threshold, so the dots do not line up into visible rows.
+    const step = shaded && y % 2 ? -1 : 1;
+    for (let x = step > 0 ? 0 : w - 1; x >= 0 && x < w; x += step) {
+      const i = y * w + x;
+      let limit = 160;
+      if (shaded) {
+        seed = (seed * 48271) % 2147483647;
+        limit = 128 + (seed / 2147483647 - .5) * 90;
+      }
+      const black = grey[i] < limit;
+      if (black) bits[y * stride + (x >> 3)] &= ~(128 >> (x & 7));
+      if (!shaded) continue;
       const err = grey[i] - (black ? 0 : 255);
-      if (x + 1 < w) grey[i + 1] += err * 7 / 16;
+      const ahead = x + step >= 0 && x + step < w, behind = x - step >= 0 && x - step < w;
+      if (ahead) grey[i + step] += err * 7 / 16;
       if (y + 1 < h) {
-        if (x) grey[i + w - 1] += err * 3 / 16;
+        if (behind) grey[i + w - step] += err * 3 / 16;
         grey[i + w] += err * 5 / 16;
-        if (x + 1 < w) grey[i + w + 1] += err / 16;
+        if (ahead) grey[i + w + step] += err / 16;
       }
     }
   }
@@ -393,7 +409,7 @@ $('rotate').onclick = () => { turn = (turn + 1) % 4; redraw(); };
 $('print').onclick = () => print([page]);
 $('printall').onclick = () => print(Array.from({ length: source.pages }, (_, i) => i + 1));
 $('cancel').onclick = () => { cancelled = true; refresh(); };
-for (const id of ['size', 'area', 'style']) $(id).addEventListener('change', redraw);
+for (const id of ['size', 'area', 'style', 'light']) $(id).addEventListener('change', redraw);
 for (const [id, fallback] of Object.entries(SAVED)) {
   let value = null;
   try { value = localStorage.getItem(id); } catch { /* storage is off */ }
