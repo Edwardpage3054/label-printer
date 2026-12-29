@@ -1,110 +1,31 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>420B Print Test</title>
-<style>
-:root{color-scheme:light dark}
-body{font:17px/1.45 system-ui,sans-serif;max-width:480px;margin:0 auto;padding:20px}
-h1{font-size:24px;margin:0 0 4px}
-button,select{font:inherit;width:100%;min-height:52px;margin:8px 0;border-radius:12px;border:1px solid #8888;padding:0 12px}
-button.main{background:#0a5bd3;color:#fff;border:0;font-weight:600}
-button:disabled{opacity:.4}
-#status{padding:12px;border-radius:12px;background:#8882;margin:12px 0}
-pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;background:#8882;padding:10px;border-radius:12px}
-summary{padding:12px 0}
-</style></head><body>
-<h1>420B print test</h1>
-<div>Load a 4x6 label before printing.</div>
-<div id="status" role="status">Not connected</div>
-<button id="connect" class="main">1. Connect to printer</button>
-<button id="tspl" class="main" disabled>2. Print test label</button>
-<details><summary>If nothing prints</summary>
-<label>Channel<select id="channel" disabled></select></label>
-<label>Packet size<select id="size"><option value="20">Safe (20 bytes)</option><option value="100">Fast (100 bytes)</option></select></label>
-<button id="escpos" disabled>Try ESC/POS instead</button>
-<button id="cpcl" disabled>Try CPCL instead</button>
+<title>Label Printer</title>
+<link rel="stylesheet" href="style.css">
+</head><body>
+<header><h1>Label Printer</h1><button id="connect">Connect</button></header>
+<p id="status" role="status">Choose a PDF or photo to start.</p>
+<progress id="progress" max="1" value="0" hidden></progress>
+<label class="file">Choose PDF or photo<input id="file" type="file" accept="application/pdf,image/*"></label>
+<section id="work" hidden>
+  <canvas id="preview" aria-label="Label preview"></canvas>
+  <div class="row" id="pager"><button id="prev" aria-label="Previous page">‹</button><span id="pageno"></span><button id="next" aria-label="Next page">›</button></div>
+  <div class="grid">
+    <label>Label size<select id="size"><option value="4,6">4 x 6 in</option><option value="4,4">4 x 4 in</option><option value="4,3">4 x 3 in</option><option value="4,2">4 x 2 in</option><option value="3,2">3 x 2 in</option><option value="2.25,1.25">2.25 x 1.25 in</option></select></label>
+    <label>Part of page<select id="area"><option value="auto">Auto</option><option value="full">Whole page</option><option value="top">Top half</option><option value="bottom">Bottom half</option><option value="left">Left half</option><option value="right">Right half</option></select></label>
+    <label>Style<select id="style"><option value="sharp">Label (sharp)</option><option value="photo">Photo (shaded)</option></select></label>
+    <label>Copies<input id="copies" type="number" inputmode="numeric" min="1" max="99" value="1"></label>
+  </div>
+  <button id="rotate">Rotate</button>
+  <button id="print" class="main">Print</button>
+  <button id="printall">Print all pages</button>
+</section>
+<button id="cancel" hidden>Cancel</button>
+<details><summary>Printer settings</summary>
+  <label>Speed<select id="speed"><option value="20">Slow (safest)</option><option value="100">Normal</option><option value="180">Fast</option></select></label>
+  <label>Darkness<select id="density"><option value="">Printer default</option><option value="6">Light</option><option value="10">Medium</option><option value="14">Dark</option></select></label>
+  <a href="test.html">Printer test page</a>
 </details>
-<details open><summary>Log</summary><pre id="log"></pre></details>
-<script>
-const $=id=>document.getElementById(id);
-const SERVICES=['49535343-fe7d-4ae5-8fa9-9fafd205e455','000018f0-0000-1000-8000-00805f9b34fb','e7810a71-73ae-499d-8c15-faa9aef0c3f2'];
-let device,channels=[],busy=false;
-const log=m=>{$('log').textContent+=m+'\n'};
-const status=m=>{$('status').textContent=m;log(m)};
-const enc=s=>new TextEncoder().encode(s);
-function join(...parts){
-  const out=new Uint8Array(parts.reduce((n,p)=>n+p.length,0));let i=0;
-  for(const p of parts){out.set(p,i);i+=p.length}
-  return out;
-}
-function refresh(){
-  const ok=channels.length>0&&!busy;
-  for(const id of ['tspl','escpos','cpcl','channel'])$(id).disabled=!ok;
-  $('connect').disabled=busy;
-}
-async function connect(){
-  if(!navigator.bluetooth)return status('This browser has no Bluetooth. Open this page in Bluefy.');
-  busy=true;channels=[];refresh();
-  try{
-    device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SERVICES});
-    const current=device;
-    device.addEventListener('gattserverdisconnected',()=>{
-      if(device!==current)return;
-      channels=[];status('Disconnected');refresh();
-    });
-    status('Connecting...');
-    const server=await device.gatt.connect();
-    for(const uuid of SERVICES){
-      try{
-        const service=await server.getPrimaryService(uuid);
-        for(const c of await service.getCharacteristics()){
-          const p=c.properties;
-          log(c.uuid.slice(0,13)+' write='+!!p.write+' noResp='+!!p.writeWithoutResponse+' notify='+!!p.notify);
-          if(p.write||p.writeWithoutResponse)channels.push(c);
-        }
-      }catch(e){log('Service '+uuid.slice(0,8)+': '+e.message)}
-    }
-    $('channel').replaceChildren(...channels.map((c,i)=>new Option(c.uuid.slice(0,13),i)));
-    status(channels.length?'Connected to '+(device.name||'printer'):'No writable channel found');
-  }catch(e){status('Connection failed: '+e.message)}
-  busy=false;refresh();
-}
-async function send(data,name){
-  const c=channels[$('channel').value],size=+$('size').value;
-  busy=true;refresh();status('Sending '+name+' ('+data.length+' bytes)...');
-  const start=Date.now();
-  try{
-    for(let i=0;i<data.length;i+=size){
-      const part=data.slice(i,i+size);
-      if(c.properties.write)await (c.writeValueWithResponse?c.writeValueWithResponse(part):c.writeValue(part));
-      else{
-        await (c.writeValueWithoutResponse?c.writeValueWithoutResponse(part):c.writeValue(part));
-        await new Promise(r=>setTimeout(r,15));
-      }
-    }
-    status('Sent '+name+' in '+((Date.now()-start)/1000).toFixed(1)+' s. Check the printer.');
-  }catch(e){status('Send failed: '+e.message)}
-  busy=false;refresh();
-}
-function picture(){
-  const w=240,h=80,cv=document.createElement('canvas');cv.width=w;cv.height=h;
-  const g=cv.getContext('2d');
-  g.fillStyle='#fff';g.fillRect(0,0,w,h);
-  g.strokeStyle='#000';g.lineWidth=4;g.strokeRect(2,2,w-4,h-4);
-  g.fillStyle='#000';g.font='bold 34px sans-serif';g.textAlign='center';g.textBaseline='middle';
-  g.fillText('IMAGE OK',w/2,h/2);
-  const px=g.getImageData(0,0,w,h).data,bits=new Uint8Array(w/8*h).fill(255);
-  // In TSPL bitmaps a 0 bit is black.
-  for(let i=0;i<w*h;i++)if(px[i*4]<128)bits[i>>3]&=~(128>>(i&7));
-  return {bits,bytes:w/8,h};
-}
-function tspl(){
-  const p=picture();
-  return join(enc('\r\nSIZE 4,6\r\nGAP 0.12,0\r\nDIRECTION 0\r\nCLS\r\nTEXT 60,60,"3",0,2,2,"TSPL OK"\r\nBITMAP 60,160,'+p.bytes+','+p.h+',0,'),p.bits,enc('\r\nPRINT 1,1\r\n'));
-}
-$('connect').onclick=connect;
-$('tspl').onclick=()=>send(tspl(),'test label');
-$('escpos').onclick=()=>send(join(new Uint8Array([27,64]),enc('ESC/POS OK\n\n\n\n')),'ESC/POS test');
-$('cpcl').onclick=()=>send(enc('! 0 200 200 300 1\r\nTEXT 4 0 60 60 CPCL OK\r\nPRINT\r\n'),'CPCL test');
-if(!navigator.bluetooth)status('This browser has no Bluetooth. Open this page in Bluefy.');
-</script></body></html>
+<script type="module" src="app.js"></script>
+</body></html>
